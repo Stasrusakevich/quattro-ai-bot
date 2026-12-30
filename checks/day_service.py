@@ -9,11 +9,12 @@ import os
 from pathlib import Path
 import sqlite3
 
-from checks.first_line import MSK, build, collect_review, fresh, instant, personal, valid_id
+from checks.first_line import MSK, build, collect_review, day, fresh, instant, personal, valid_id
 from integrations.erp import ERPClient, ERPError, ERPSettings
 from integrations.day_sheets import reconcile
 from integrations.day_assignments import verify_deals
 from checks.customer import PAUSE_FROM, RESUME
+from checks.day_message import telegram_body
 from services.logger import logger
 
 
@@ -22,10 +23,13 @@ def line(card, *, compact=False):
     target = instant(card["due"])
     stamp = f" · срок {target:%d.%m %H:%M}" if target and (
         card["category"] != "Брони" or card["stage"] in {"fix","alarm"}) else ""
-    links = [] if compact else [s for s in [card["crm_link"], card["link"]] if s]
-    subject = [] if compact and card["category"] in {"Клиенты","Дела"} else [card["subject"]]
-    return "\n".join([*card.get("prefix", []),f"{marker[card['stage']]} {card['title']}{stamp}", *subject,
-                      *("• " + s for s in card["items"]), *links,*card.get("suffix", [])])
+    links = [] if compact else [s for s in [card.get("task_link"),card["crm_link"],card["link"]] if s]
+    subject = [] if compact and card["category"] in {"Клиенты","Дела","Задачи"} else [card["subject"]]
+    title,notes=card["title"],card["items"]
+    if card["category"]=="Задачи" and title=="Проверить задачу":
+        title,notes=notes[0],notes[1:]
+    return "\n".join([*card.get("prefix", []), *subject, f"{marker[card['stage']]} {title}{stamp}",
+                      *("• " + s for s in notes), *links,*card.get("suffix", [])])
 
 
 def grouped_lines(cards):
@@ -40,7 +44,7 @@ def grouped_lines(cards):
             continue
         url=group[0]["crm_link"]
         label="Сделка" if "/deal/" in url else "Лид"
-        links=dict.fromkeys(c["link"] for c in group if c["link"])
+        links=dict.fromkeys(link for c in group for link in (c.get("task_link"),c["link"]) if link)
         yield "\n".join([f"{label} №{url.rstrip('/').split('/')[-1]}",
                          *(line(c,compact=True) for c in group),url,*links])
 
@@ -58,8 +62,11 @@ def digest(view):
     lines.extend(grouped_lines(view["cards"]))
     if view["bookings"]:
         lines.append("Ближайшие брони в проверенном периоде")
-        lines.extend(f"{b['label']} · " + ("подтверждена" if b["state"] == "confirmed"
-                     else "предбронь, срок " + (b["expires"] or "не указан")) for b in view["bookings"][:8])
+        for b in view["bookings"][:8]:
+            expires=day(b["expires"])
+            status="подтверждена" if b["state"]=="confirmed" else (
+                f"предбронь по {expires:%d.%m} включительно" if expires else "предбронь, уточнить срок")
+            lines.append(f"{b['label']} · {status}")
     return "\n\n".join(lines)
 
 
@@ -141,7 +148,8 @@ def notice_entries(board, facts, settings):
             key.append(now.date().isoformat())
         plan = facts.get("corrections", {}).get(card["key"], {})
         receipt_key = plan_key(card["key"], plan)
-        if (card["stage"] == "check" and receipt_key and recipient == plan.get("recipient")
+        if (card["stage"] == "check" and not card.get("discrepancy")
+                and receipt_key and recipient == plan.get("recipient")
                 and instant(plan["due"]) == instant(card["due"]) and not plan.get("delivered_at")):
             fix = instant(plan["fix_by"])
             if now >= fix:
@@ -197,7 +205,7 @@ async def notify(board, facts, settings, bot, journal, now):
             parts.extend(grouped_lines([c for _, _, c in claimed if c is not None]))
             text = f"Мой день · {now:%H:%M} МСК\n\n" + "\n\n".join(parts)
             try:
-                message = await bot.send_message(chat_id=uid, text=text, disable_web_page_preview=True)
+                message = await bot.send_message(chat_id=uid, **telegram_body(text))
                 if valid_id(message.message_id) and message.chat_id == uid and message.date.tzinfo:
                     journal.sent([item[0] for item in claimed], message.message_id, message.date.astimezone(MSK))
             except Exception as error:
@@ -206,7 +214,7 @@ async def notify(board, facts, settings, bot, journal, now):
 
 async def cross_check(client, erp, facts):
     hook_file = os.getenv("QS_DAY_BITRIX_WEBHOOK_FILE")
-    bound_sheets = bool(facts.get("sheets"))
+    bound_sheets = bool(erp and facts.get("sheets"))
     if hook_file:
         try:
             hook = Path(hook_file).read_text(encoding="utf-8").strip()
@@ -220,7 +228,7 @@ async def cross_check(client, erp, facts):
         except OSError:
             token = ""
         facts = await reconcile(erp, facts, datetime.now(MSK), token)
-    if hook_file or bound_sheets:
+    if client is not None and (hook_file or bound_sheets):
         final, _ = await client.review_index()
         if final != erp["calendar_revision"]:
             raise ValueError("Календарь изменился во время проверки источников")
@@ -257,6 +265,8 @@ async def refresh(settings, journal=None):
         except ERPError as error:
             erp = {}
             logger.warning("Day ERP read unavailable: %s", error.code)
+    if not erp and facts.get("crm") and os.getenv("QS_DAY_BITRIX_WEBHOOK_FILE"):
+        facts = await cross_check(None,{},facts)
     now = datetime.now(MSK)
     if (erp and instant(erp["checked_at"]).date() != now.date()) or path.read_bytes() != raw or not fresh(facts, now) or (pilot and (
             (settings.data_dir / "day-facts.json").exists() or now >= valid_until)):

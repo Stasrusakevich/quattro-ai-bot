@@ -5,7 +5,8 @@ import re
 import httpx
 from datetime import datetime
 
-from checks.first_line import MSK, deal_link, valid_id, instant
+from checks.first_line import MSK, deal_link, valid_id, fresh
+from integrations.day_work import read_work
 
 HOOK = re.compile(r"https://quattrospace\.bitrix24\.ru/rest/[1-9][0-9]*/[A-Za-z0-9_-]+/?")
 
@@ -29,30 +30,6 @@ def verify_profile(owner, event, facts):
     return None
 
 
-async def next_activity(http, hook, deal_id, owner):
-    # Only existing open activities. No timeline text or call contents.
-    fields=["ID","OWNER_TYPE_ID","OWNER_ID","RESPONSIBLE_ID","COMPLETED","DEADLINE"]
-    query={"filter":{"OWNER_TYPE_ID":2,"OWNER_ID":deal_id,"RESPONSIBLE_ID":owner,"COMPLETED":"N"},
-           "order":{"DEADLINE":"ASC"},"select":fields,"start":0}
-    response=await http.post(hook.rstrip("/")+"/crm.activity.list.json",json=query)
-    response.raise_for_status()
-    payload=response.json()
-    rows=payload["result"]
-    if (not isinstance(rows,list) or payload.get("next") is not None
-            or int(payload.get("total",len(rows)))!=len(rows)):
-        raise ValueError("partial_activities")
-    scheduled=[]
-    for row in rows:
-        if (str(row["OWNER_ID"])!=deal_id or str(row["OWNER_TYPE_ID"])!="2" or
-                str(row["RESPONSIBLE_ID"])!=owner or row["COMPLETED"]!="N" or
-                not re.fullmatch("[1-9][0-9]*",str(row["ID"]))):
-            raise ValueError("wrong_activity_scope")
-        moment=instant(row.get("DEADLINE"))
-        if moment and moment.year<9999:
-            scheduled.append((moment,str(row["ID"])))
-    return min(scheduled) if scheduled else None
-
-
 async def verify_deals(report,facts,hook,*,transport=None,sleep=asyncio.sleep,read_actions=False):
     """Fixed host and read method. Do not retain or log URLs, returned deals, or secrets."""
     routes=dict(facts.get("routes",{}))
@@ -72,13 +49,34 @@ async def verify_deals(report,facts,hook,*,transport=None,sleep=asyncio.sleep,re
         url=urls.pop()
         lookup.setdefault(url.rstrip("/").split("/")[-1],[]).append((pid,event,group["project_revision"],url))
 
+    now=datetime.now(MSK)
+    crm=facts.get("crm",{})
+    expected={}
+    if read_actions and fresh(crm,now):
+        for case in crm.get("cases",[]):
+            did=str(case.get("id"))
+            if (case.get("type")!="deal" or not re.fullmatch("[1-9][0-9]{0,15}",did)
+                    or case.get("active") is not True or case.get("assigned") is not True
+                    or case.get("coverage")!="verified" or case.get("duplicate_of")
+                    or not valid_id(case.get("manager"))):
+                continue
+            if did in expected and expected[did] != case["manager"]:
+                expected[did]=None
+            else:
+                expected[did]=case["manager"]
+            lookup.setdefault(did,[])
     available=bool(HOOK.fullmatch(hook))
     checked={}
-    at=datetime.now(MSK).isoformat()
+    at=now.isoformat()
     actions=[]
-    partial=False
+    work=[]
+    incomplete=set()
+    checked_owners={}
     async with httpx.AsyncClient(timeout=8,transport=transport,follow_redirects=False,trust_env=False) as http:
-        for deal_id,entries in lookup.items():
+        for index,(deal_id,entries) in enumerate(lookup.items()):
+            # Keep a hard ceiling on requests per cycle, including CRM-only deals.
+            if index >= 100:
+                available=False
             owner=""
             active=False
             if available:
@@ -102,17 +100,36 @@ async def verify_deals(report,facts,hook,*,transport=None,sleep=asyncio.sleep,re
                     conflicts.add(pid)
                 else:
                     routes[pid]={**prior,"verified":True,"revision":revision,"manager":uid,"deal_url":url}
-            if read_actions and active and owner and not any(p in conflicts for p,_,_,_ in entries):
-                try:
-                    await sleep(.55)
-                    action=await next_activity(http,hook,deal_id,owner)
-                    if action:
-                        deadline,aid=action
-                        actions.append(dict(deal=deal_id,activity=aid,due=deadline.isoformat(),
-                                            manager=routes[entries[0][0]]["manager"]))
-                except (httpx.HTTPError,ValueError,KeyError,TypeError):
-                    partial=True
-                    available=False
+            if not read_actions:
+                continue
+            manager=verify_profile(owner,{},facts)
+            if (not active or not manager or expected.get(deal_id,manager)!=manager
+                    or any(p in conflicts for p,_,_,_ in entries)):
+                incomplete.add(deal_id)
+                if not active or not manager or expected.get(deal_id,manager)!=manager:
+                    checked[deal_id]=""
+                    conflicts.update(pid for pid,_,_,_ in entries)
+                continue
+            try:
+                tasks,activities,failed=await read_work(http,hook,sleep,deal_id,owner,manager)
+                # Do not expose another owner's records if the deal changed mid-read.
+                await sleep(.55)
+                check=await http.post(hook.rstrip("/")+"/crm.deal.get.json",json={"id":deal_id})
+                check.raise_for_status()
+                current=check.json()["result"]
+                if (str(current["ID"])!=deal_id or str(current["ASSIGNED_BY_ID"])!=owner
+                        or current.get("CLOSED")!="N"):
+                    raise ValueError("changed_assignment")
+                checked_owners[deal_id]=manager
+                work.extend(tasks)
+                actions.extend(activities)
+                if failed:
+                    incomplete.add(deal_id)
+            except (httpx.HTTPError,ValueError,KeyError,TypeError):
+                incomplete.add(deal_id)
+                conflicts.update(pid for pid,_,_,_ in entries)
+                checked[deal_id]=""
+                available=False
     for pid in conflicts:
         routes[pid]={"verified":False}
 
@@ -125,10 +142,12 @@ async def verify_deals(report,facts,hook,*,transport=None,sleep=asyncio.sleep,re
             if case.get("type")=="deal" and ref in checked:
                 current=verify_profile(checked[ref],{},facts)
                 if not current or current!=case.get("manager"):
-                    case={**case,"assigned":False}
+                    case={**case,"assigned":False,"coverage":"unverified"}
             cases.append(case)
         crm={**crm,"cases":cases}
     result={**facts,"routes":routes,"crm":crm,"assignment_gaps":len(conflicts)}
     if read_actions:
-        result["scheduled"]={"complete":True,"partial":partial or bool(conflicts),"checked_at":at,"actions":actions}
+        result["scheduled"]={"complete":True,"partial":bool(incomplete or conflicts),
+                             "checked_at":at,"actions":actions,"tasks":work,
+                             "unverified":sorted(incomplete),"owners":checked_owners}
     return result

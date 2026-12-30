@@ -9,6 +9,7 @@ from telegram.ext import Application, ApplicationHandlerStop, CommandHandler, Co
 
 from config import load_settings
 from checks.day_service import MSK, day_worker, private_day
+from checks.day_message import day_messages
 from database.db import Database, split_text
 from services.ai import generate_ai_response
 from services.delivery import deliver_notifications
@@ -213,8 +214,8 @@ async def my_day(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     body = private_day(context.application, user.id, datetime.now(MSK))
     if body:
-        for part in split_text(body):
-            await update.message.reply_text(part, disable_web_page_preview=True)
+        for message in day_messages(body):
+            await update.message.reply_text(**message)
 
 
 async def delivery_worker(application):

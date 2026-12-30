@@ -54,7 +54,9 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             db=Path(folder)/"test.db"
             await notify(b,f,CFG,bot,Journal(db),now)
             first=bot.send_message.await_args.kwargs["text"]
-            self.assertEqual(first.count("/crm/lead/details/700/"),1)
+            self.assertEqual(first.count("Открыть лид"),1)
+            self.assertEqual([e.url for e in bot.send_message.await_args.kwargs["entities"]],
+                             ["https://quattrospace.bitrix24.ru/crm/lead/details/700/"])
             self.assertIn("Отправить КП",first)
             self.assertIn("Ответить клиенту",first)
             await notify(b,f,CFG,bot,Journal(db),now)

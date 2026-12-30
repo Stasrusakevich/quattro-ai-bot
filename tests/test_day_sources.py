@@ -164,6 +164,8 @@ class Assignments(unittest.IsolatedAsyncioTestCase):
         def reply(req):
             if req.url.path.endswith("crm.deal.get.json"):
                 return httpx.Response(200,json={"result":deal})
+            if req.url.path.endswith("tasks.task.list.json"):
+                return httpx.Response(200,json={"result":{"tasks":[]},"total":0})
             self.assertTrue(req.url.path.endswith("crm.activity.list.json"))
             self.assertNotIn("DESCRIPTION",json.loads(req.content)["select"])
             return httpx.Response(200,json=result)
@@ -173,7 +175,10 @@ class Assignments(unittest.IsolatedAsyncioTestCase):
             src["scheduled"]["checked_at"]=at("10:30")
             return [r for r in build(self.report,src,self.now)["cards"] if r["category"]=="Дела"]
         self.report["events"][0]["bookings"][0]["optionExpiresAt"]="2027-02-21"
-        self.assertFalse(await cards())  # more specific promise already shown
+        self.facts["crm"]["cases"]=self.facts["crm"]["cases"][:2]
+        self.assertEqual(len(await cards()),1)  # shared deal alone is not proof of duplication
+        self.facts["crm"]["cases"][1]["activity_id"]="901"
+        self.assertFalse(await cards())  # explicit activity reference
         self.facts.pop("crm")
         self.assertEqual((await cards())[0]["title"],"Проверить открытое дело")
         for change in [{"RESPONSIBLE_ID":"1"},{"DEADLINE":""},{"COMPLETED":"Y"},
