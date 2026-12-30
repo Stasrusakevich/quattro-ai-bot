@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#191816">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Мой день · Quattro Assistant</title>
+<style>
+:root{--ink:#24211d;--muted:#69635a;--paper:#f5f2ec;--card:#fffdf9;--line:#e3dccf;--wine:#9a1b55;--gold:#e8d4ad;--green:#16705c;--red:#b42318;--amber:#925609;font:15px/1.45 "Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--paper);-webkit-text-size-adjust:100%}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,ul{margin:0}
+button,select{font:inherit;cursor:pointer;color:inherit;background:none;border:none;padding:0;min-width:44px;min-height:44px;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #bb7391;outline-offset:1px}
+button:active{opacity:.75}
+svg{width:20px;height:20px;vertical-align:middle;flex-shrink:0}
+.shell{max-width:1000px;margin:auto;padding:0 24px}
+header{background:#191816;color:white;padding:calc(5px + env(safe-area-inset-top)) 0 16px}
+.row,.brand,.side,.heading,.role,.mode,.badge,.kind,.meta,.seg,.legend,.bar,.link{display:flex;align-items:center;gap:8px}
+.row,.heading,.bar{justify-content:space-between}
+.brand{gap:14px}
+.logo{font:31px Georgia,serif;letter-spacing:-4px;color:var(--gold);padding-right:3px}
+.wordmark{font-size:11px;letter-spacing:1.9px;font-weight:600}
+.role{position:relative;color:#eadac1;gap:4px;max-width:55%}
+select{appearance:none;padding:5px 25px 5px 3px;text-align:right;font-size:13px;max-width:100%;min-width:0}
+option{background:var(--card);color:var(--ink)}
+.role svg{position:absolute;right:0;top:12px;pointer-events:none;width:16px}
+#triangle{position:absolute;inset:0;pointer-events:none}
+.heading{margin-top:12px;align-items:flex-end}
+h1{font-size:28px;line-height:1.15;letter-spacing:-.8px;font-weight:600}
+.heading p{font-size:13px;color:#d5cbba;margin-top:5px}
+.clock{font-size:20px;font-variant-numeric:tabular-nums}
+.clock small{font-size:11px;color:var(--gold)}
+.bar{gap:12px;margin:16px 0}
+.mode{font-size:12px;font-weight:600;color:var(--muted)}
+.seg{padding:3px;gap:1px;border-radius:13px;background:#e9e3d9;flex:1;max-width:448px}
+.seg button{flex:1;font-size:13px;padding:0 6px;font-weight:600;border-radius:10px;white-space:nowrap}
+.seg button:last-child{flex:0 0 44px}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--wine);box-shadow:0 1px 4px #51391514}
+.layout{display:grid;grid-template-columns:minmax(300px, .82fr) minmax(0,1.2fr);gap:24px;padding-bottom:46px;align-items:start}
+.box,.task,.log,.reservation,.empty{background:var(--card);border:1px solid var(--line);border-radius:16px}
+.box{padding:18px}
+.summary{display:grid;grid-template-columns:repeat(3,1fr)}
+.stat{padding:0 10px;border-left:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
+.stat:first-child{padding-left:0;border:0}
+.stat:last-child{padding-right:0}
+.stat b{font-size:27px;line-height:1.05;font-weight:600;letter-spacing:-1px}
+.stat span{font-size:12px;color:var(--muted);line-height:1.21}
+.explain{padding-top:14px;margin:15px 0 0;border-top:1px solid var(--line);color:#554e45;font-size:14px}
+.explain strong{color:var(--ink);display:block;margin-bottom:4px}
+.link{justify-content:center;background:var(--wine);color:white;border-radius:12px;font-size:14px;font-weight:600;margin-top:14px;min-height:46px;width:100%;padding:8px}
+aside .note{font-size:12px;color:var(--muted);padding:14px 4px}
+nav{display:flex;gap:4px;border-bottom:1px solid #dad2c5;margin-bottom:14px}
+nav button{font-size:15px;line-height:1.4;padding:4px 12px 12px;border-bottom:3px solid transparent;color:var(--muted);font-weight:500}
+nav button[aria-pressed=true]{border-color:var(--wine);color:var(--wine);font-weight:650}
+nav button small{font-size:12px;margin-left:6px}
+.task,.log,.reservation{margin-bottom:10px;overflow:hidden}
+.task[data-stage=alarm]{border-color:#e5b9af}
+.task[data-stage=fix]{border-color:#e1c09b}
+details summary{cursor:pointer;list-style:none;padding:15px 16px;display:block}
+summary::-webkit-details-marker{display:none}
+.meta{font-size:12px;justify-content:space-between;flex-wrap:wrap;margin-bottom:8px}
+.badge{border-radius:6px;padding:3px 7px;font-size:12px;font-weight:600;background:var(--bg);color:var(--fg);gap:5px}
+.badge svg{height:14px;width:14px}
+[data-stage=alarm]{--fg:#aa2b1d;--bg:#fce8e2}
+[data-stage=check],[data-stage=fix]{--fg:#8d5109;--bg:#fbefd8}
+[data-stage=remind]{--fg:#823053;--bg:#f5e6ee}
+[data-stage=unknown]{--fg:#53504a;--bg:#ece7df}
+[data-stage=done]{--fg:#166451;--bg:#e2f3ea}
+.time{font-variant-numeric:tabular-nums;color:var(--muted);font-weight:500}
+h2{font-size:17px;font-weight:650;line-height:1.25;letter-spacing:-.35px;overflow-wrap:anywhere}
+.sub{color:var(--muted);font-size:13px;margin-top:4px;overflow-wrap:anywhere}
+.arrow{color:#857b6e;width:18px}
+details[open] .arrow{transform:rotate(180deg)}
+.more{border-top:1px solid var(--line);margin:0 16px;padding:12px 0 15px;font-size:14px}
+.more p + p{margin-top:6px}
+.source{font-size:12px;margin-top:11px;color:var(--muted)}
+.next{background:#f6f2ec;padding:10px 12px;margin-top:12px;border-radius:10px;color:#534c42;font-size:13px}
+.next b{display:block;font-weight:600;color:var(--wine);margin-bottom:3px}
+.legend{color:var(--muted);margin-bottom:10px;font-size:13px;justify-content:space-between}
+.log,.reservation,.empty{padding:14px 16px}
+.log b{display:block;font-size:14px;margin:5px 0}
+.log .time{font-size:12px;color:var(--wine)}
+.empty h2{margin-bottom:7px}
+.empty{font-size:14px;color:var(--muted)}
+.empty h2{color:var(--ink)}
+footer{font-size:12px;color:var(--muted);margin:16px 0 10px}
+@media(max-width:779px){
+.shell{max-width:540px;padding:0 15px}
+.layout{display:block}
+.bar{margin:11px 0;gap:8px}
+.mode{font-size:11px}
+.mode svg{display:none}
+.seg button{padding:0 3px}
+nav{margin-top:14px;justify-content:space-around;margin-bottom:12px}
+nav button{flex:1;padding:8px 2px 9px;font-size:14px}
+.box{padding:15px}
+.stat b{font-size:24px}
+.stat{padding:0 11px;gap:4px}
+.explain{font-size:13px;padding-top:10px;margin-top:11px}
+.explain strong{display:inline;margin-right:3px}
+aside .note{display:none}
+.brand{gap:10px}
+.wordmark{letter-spacing:1.35px}
+.heading{margin-top:7px}
+h1{font-size:25px}
+.heading p{font-size:12px}
+}
+@media(max-width:389px){
+.shell{padding:0 12px}
+select{font-size:12px}
+.wordmark{font-size:10px}
+.logo{font-size:28px}
+.stat span{font-size:11.5px}
+.clock{font-size:18px}
+.summary{grid-template-columns:1fr 1fr 1.15fr}
+.stat{padding:0 9px}
+h2{font-size:16px}
+}
+@media(prefers-reduced-motion:no-preference){.arrow{transition:transform .16s}}
+</style></head>
+<body>
+<header><div class="shell">
+<div class="row">
+<div class="brand"><span class="logo">QS</span><span class="wordmark">QUATTRO SPACE</span></div>
+<div class="role"><select aria-label="Роль в примере" id="role"><option value="sales">Анна · продажи</option><option value="ops">Максим · реализация</option><option value="owner">Руководитель</option></select><span id="triangle"></span></div>
+</div>
+<div class="heading"><div><h1 id="title">Мой день</h1><p>Понедельник, 18 января 2027</p></div><div class="clock"><span id="time">10:30</span> <small>МСК</small></div></div>
+</div></header>
+<main class="shell">
+<div class="bar"><div class="mode">Демо</div><div class="seg" id="phases" aria-label="Этапы тестового дня"></div></div>
+<div class="layout"><aside><div id="summary" class="box"></div>
+<div class="note">Смените роль в шапке, чтобы посмотреть, кому и когда приходит напоминание. Все события вымышлены.</div></aside>
+<section><nav id="nav" aria-label="Раздел"></nav><div id="content" aria-live="polite"></div>
+<footer>Тестовый день · данные вымышлены. Никаких изменений в ERP и Битрикс24. Сообщения не отправляются.</footer></section>
+</div></main>
+<noscript>Для примера нужен браузер с включённым JavaScript.</noscript>
+<script>
+const data=/*DEMO_ONLY*/null;
+const $=id=>document.getElementById(id);
+const icons={down:'M6 9l6 6 6-6',right:'M5 12h14m-6-6 6 6-6 6',warn:'M12 7v6m0 4h.01 M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0',clock:'M12 7v5l3 2 M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0',off:'m3 3 18 18 M3 9q6-5 13-3m3 1 2 2M6 13q3-3 6-2m-3 6q2-2 4 0m-2 3h.1',done:'M5 12l4 4 10-10'};
+const icon=name=>'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[name]+'"/></svg>';
+$('triangle').innerHTML=icon('down');
+const phaseTimes=['10:30','17:00','19:00','19:05'];
+let role='sales',step=0,tab='cards';
+const phaseLabels=['Утро','Сверка','Итоги'];
+const esc=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const short=d=>d.slice(8,10)+'.'+d.slice(5,7);
+function badge(stage,label){
+ return '<span class="badge" data-stage="'+stage+'">'+icon(stage==='done'?'done':stage==='remind'?'clock':'warn')+esc(label)+'</span>';
+}
+const demoHistory=[
+ ['10:07','Пропущенный звонок','В 10:22 истёк срок ответа по лиду №701. Проверить результат обратной связи.','sales',0],
+ ['10:30','Проверка предброни','За Анной закреплено Шале на 3 марта. Срок удержания заканчивается сегодня.','sales',0],
+ ['10:35','Клиенту перезвонили','В Битриксе подтверждены разговор и следующее действие. Вопрос по лиду №701 снят.','sales',1],
+ ['11:10','Предбронь продлена','В ERP появился новый срок по Шале, 21 января включительно. Повторно напоминать сегодня не нужно.','sales',1],
+ ['12:00','Оплата сверена','Вопрос об оплате снят. По сделке №703 появилось следующее действие со сроком.','sales',1],
+ ['13:05','Назначен срок исправления','По сделке №702 не подтверждена отправка обещанных материалов. Анна получила напоминание. Новый срок сегодня в 18:00.','sales',1],
+ ['15:20','Рабочий лист найден','Для Мансарды появился связанный чек-лист. Напоминание снято.','sales',1],
+ ['16:35','Мероприятие принято','Максим подтвердил приёмку двух залов на 19 января. Теперь он уточняет выход персонала.','both',1],
+ ['19:00','Риск перед завтрашним событием','Смены ещё не подтверждены. Руководителю передан один вопрос по двум залам.','ops',2],
+ ['19:00','Срок исправления прошёл','По сделке №702 по-прежнему нет подтверждения. Руководителю передана история вопроса.','sales',2],
+ ['19:05','Нет связи с источниками','Предыдущие сведения не подтверждены. Новые напоминания и выводы приостановлены.','both',3]
+];
+
+function timing(c){
+ if(c.category==='Брони') return 'Брони';
+ if(!c.due) return c.category;
+ const t=c.due.slice(11,16);
+ return (t<phaseTimes[step]?'Срок был в ':'До ')+t;
+}
+function card(c){
+ const person=c.recipient===11?'Анна':'Максим';
+ const title=role==='owner'?(c.category==='Реализация'?'Уточнить, кто выйдет на смену':'Проверить отправку материалов'):c.title;
+ const purpose=c.stage==='fix'?'Напоминание получено в 13:05. Повторная сверка после 18:00.':
+ c.stage==='alarm'?(c.category==='Реализация'?'До мероприятия один день. Нужно подтвердить, кто выйдет на смену.':'В 13:05 пришло напоминание. К 18:00 отправка материалов не подтверждена.') :
+ c.category==='Брони'?'В ERP изменился срок или статус брони.':
+ c.category==='Оплата'?'В сверке отражён платёж или согласован новый срок.':
+ c.category==='Передача'?(c.key.startsWith('fora')?'Найден актуальный чек-лист.':'Реализатор принял текущую версию. Вопросы подготовки перейдут к нему.') :
+ c.key.endsWith('/reply')?'В Битрикс24 подтверждён ответ после обращения.':
+ c.key.endsWith('/next')?'В Битрикс24 назначено следующее действие со сроком.':
+ c.key.endsWith('/promise')?'В Битрикс24 подтверждена отправка материалов.':'В чек-листе подтверждён состав смены.';
+ return `<details class="task" data-stage="${c.stage}"><summary>
+ <div class="meta">${badge(c.stage,data.labels[c.stage])}<span class="time">${role==='owner'?person+' · ':''}${esc(timing(c))}</span></div>
+ <div class="row"><div><h2>${esc(title)}</h2><p class="sub">${esc(c.subject)}</p></div><span class="arrow">${icon('down')}</span></div></summary>
+ <div class="more">${c.items.map(t=>'<p>'+esc(t)+'</p>').join('')}
+ <div class="source">Источник · ${esc(c.source)}</div>
+ <div class="next"><b>${c.stage==='alarm'?'Почему у руководителя':c.stage==='fix'?'Повторная проверка':'Когда вопрос снимется'}</b>${purpose}</div></div></details>`;
+}
+function booking(b){
+ const hold=b.state==='hold';
+ return `<div class="reservation"><div class="meta">${badge(hold?'remind':'done',hold?'Предбронь':'Подтверждено')}<span class="time">${short(b.date)}</span></div>
+ <h2>${esc(b.label.split(' · ')[0])}</h2>
+ <p class="sub">${hold?'Удержание по '+short(b.expires)+' включительно':b.date==='2027-01-19'?(step?'Принял Максим · проверить смены':'Ожидает приёмки'):(step?'Чек-лист найден':'Проверить чек-лист')}</p></div>`;
+}
+function render(){
+ const view=data.states[step][role], owner=role==='owner', ops=role==='ops', lost=step===3;
+ const cards=view.cards, n=cards.length, planned=cards.filter(c=>c.stage==='remind').length;
+ $('title').textContent=owner?'На контроле':'Мой день';
+ $('time').textContent=phaseTimes[step];
+ $('phases').innerHTML=[...phaseLabels,'Сбой'].map((t,i)=>`<button type="button" data-step="${i}" aria-label="${t} · ${phaseTimes[i]}" title="${t} · ${phaseTimes[i]}" aria-pressed="${step===i}">${i===3?icon('off'):phaseTimes[i]}</button>`).join('');
+ const all=owner?Object.values(view.counts).reduce((a,b)=>a+b,0):n;
+ let row=owner?[[n,'Вам решить'],[all-n,'У команды'],[all,'Всего']]:[[n-planned,'Проверить'],[planned,'На подходе'],[n,'Всего']];
+ let [title,sub]=lost?['Сверка недоступна.','Нет свежих данных из ERP, Битрикс24 и чек-листов. Оценка приостановлена.']:
+ owner?(n?['Требуется ваше решение.','Не подтверждены отправка материалов клиенту и выход персонала на завтра.']:['Без вмешательства.','Команда работает по своим вопросам. Сюда попадут риски и пропущенные сроки исправления.']):
+ ops?(!step?['Ожидаем передачу.','Пока вы не приняли мероприятие, подготовку контролирует Анна.']:step===1?['Принято в 16:35.','Одна задача на два зала. Подтвердите выход сотрудников на завтра.']:['Смены не подтверждены.','Руководитель увидит риск. Задача остаётся за вами.']):
+ [['Начните с обратного звонка.','Затем уточните у клиента по Шале, оставлять ли за ним 3 марта.'],['До 18:00 отправьте материалы.','Шале продлили, мероприятие на завтра принял Максим.'],['Срок исправления прошёл.','Отправку материалов по сделке №702 нужно подтвердить в Битрикс24.']][step];
+ const next=step<2?step+1:step===2&&!owner?2:0;
+ const action=step===2&&!owner?'Взгляд руководителя':step<2?'Сверка в '+phaseTimes[next]:'Вернуться к утру';
+ $('summary').innerHTML=`<div class="summary">${row.map(([v,l])=>'<div class="stat"><b>'+(lost?'—':v)+'</b><span>'+l+'</span></div>').join('')}</div><div class="explain"><strong>${title}</strong> ${sub}</div><button class="link" id="forward">${action} ${icon('right')}</button>`;
+ $('forward').onclick=()=>{if(step===2&&!owner) $('role').value=role='owner'; go(next)};
+ let tabs=[['cards',owner?'Решения':'Задачи'],...(role==='sales'?[['bookings','Брони']]:[]),['log','История']];
+ $('nav').innerHTML=tabs.map(([key,t])=>`<button data-nav="${key}" aria-pressed="${tab===key}">${t}</button>`).join('');
+ let html='';
+ if(tab==='log'){
+   html=demoHistory.filter(h=>h[4]<=step&&(h[3]===role||h[3]==='both'||owner&&h[4]===2)).reverse().map(h=>`<div class="log"><span class="time">${h[0]} МСК</span><b>${h[1]}</b><p class="sub">${h[2]}</p></div>`).join('');
+ }else if(!lost){
+   html=tab==='bookings'?view.bookings.map(booking).join(''):cards.map(card).join('');
+ }
+ $('content').innerHTML=html||`<div class="empty"><h2>${lost?'Нет данных':tab==='log'?'Записей пока нет':owner?'Вмешательство не требуется':'Открытых вопросов нет'}</h2>${lost?'После восстановления нужно заново проверить источники.':tab==='log'?'Здесь появятся изменения за день.':owner?'Обычные напоминания остаются у сотрудников.':'Список обновится после сверки.'}</div>`;
+}
+function go(i){step=i;tab='cards';render();window.scrollTo(0,0)}
+$('phases').onclick=e=>{const b=e.target.closest('button');if(b) go(+b.dataset.step)};
+$('nav').onclick=e=>{const b=e.target.closest('button');if(b){tab=b.dataset.nav;render()}};
+$('role').onchange=e=>{role=e.target.value;go(step)};
+render();
+</script></body></html>

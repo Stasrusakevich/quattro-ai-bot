@@ -196,6 +196,13 @@ class ERPClient:
             raise ERPError("invalid_json_response")
         return body
 
+    async def review_index(self):
+        # A March reservation can expire in December. The usual 31-day
+        # window is insufficient. Retain only the routing/index fields.
+        body = validate_bookings(await self._get_json("/api/calendar"))
+        keys = ("id", "projectId", "date", "hall", "status", "optionExpiresAt")
+        return body["revision"], [{k: b[k] for k in keys if k in b} for b in body["bookings"]]
+
     async def calendar(self, start, end):
         if not 0 < (date.fromisoformat(end) - date.fromisoformat(start)).days <= 31:
             raise ValueError("Период чтения должен составлять от 1 до 31 дня, конец исключается.")

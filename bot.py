@@ -1,4 +1,6 @@
 import asyncio
+from datetime import datetime
+import os
 from contextlib import suppress
 import re
 
@@ -6,6 +8,8 @@ from telegram import ReplyKeyboardMarkup, Update
 from telegram.ext import Application, ApplicationHandlerStop, CommandHandler, ContextTypes, MessageHandler, filters
 
 from config import load_settings
+from checks.day_service import MSK, day_worker, private_day
+from checks.day_message import day_messages
 from database.db import Database, split_text
 from services.ai import generate_ai_response
 from services.delivery import deliver_notifications
@@ -204,6 +208,16 @@ async def retry_notifications(update: Update, context: ContextTypes.DEFAULT_TYPE
     await update.message.reply_text(f"Повторно поставлено в очередь {count}.\nСостояние — {database.delivery_counts()}.")
 
 
+async def my_day(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not user or update.effective_chat.type != "private" or update.effective_chat.id != user.id:
+        return
+    body = private_day(context.application, user.id, datetime.now(MSK))
+    if body:
+        for message in day_messages(body):
+            await update.message.reply_text(**message)
+
+
 async def delivery_worker(application):
     database = application.bot_data["database"]
     while True:
@@ -222,9 +236,16 @@ async def on_start(application):
     application.bot_data["database"].recover_interrupted()
     logger.info("Assistant started owner_id=%s", settings.owner_id)
     application.bot_data["delivery_worker"] = asyncio.create_task(delivery_worker(application))
+    if os.getenv("QS_DAY_MODE") in {"read", "notify"}:
+        application.bot_data["day_worker"] = asyncio.create_task(day_worker(application))
 
 
 async def on_stop(application):
+    day_task = application.bot_data.get("day_worker")
+    if day_task:
+        day_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await day_task
     task = application.bot_data.get("delivery_worker")
     if task:
         task.cancel()
@@ -243,6 +264,8 @@ def build_application(settings, database):
     application.add_handler(MessageHandler(filters.ALL, guard), group=-1)
     application.add_handler(CommandHandler(["start", "help"], start))
     application.add_handler(CommandHandler("cancel", cancel))
+    if os.getenv("QS_DAY_MODE") in {"read", "notify"}:
+        application.add_handler(CommandHandler("day", my_day))
     application.add_handler(CommandHandler(["note", "note_add"], note_command))
     application.add_handler(CommandHandler("task", task_command))
     application.add_handler(CommandHandler(["gpt", "ask"], gpt_command))
