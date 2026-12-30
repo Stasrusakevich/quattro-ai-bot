@@ -1,12 +1,12 @@
 """One read-only projection for a manager, realizer and owner. No messaging here."""
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from collections import defaultdict
 import re
 from urllib.parse import quote
 
 from integrations.erp import ERPError
+from checks.customer import MSK, instant, review
 
-MSK = timezone(timedelta(hours=3))
 HOLD = {"tentative", "option"}
 DAY = timedelta(days=1)
 CRM = "https://quattrospace.bitrix24.ru/crm/"
@@ -20,16 +20,6 @@ FIELDS = {"staff": "Подтвердить состав и смены персо
           "delivery": "Уточнить завоз и ответственного за приёмку",
           "layout": "Сверить рассадку и число гостей",
           "extras": "Проверить допуслуги в согласованной смете"}
-
-
-def instant(text):
-    try:
-        dt = datetime.fromisoformat(text)
-        if dt.tzinfo:
-            return dt.astimezone(MSK)
-    except (TypeError, ValueError, OverflowError):
-        pass
-    return None
 
 
 def day(text):
@@ -271,12 +261,18 @@ def build(report, facts, now):
                     ["Подтвердите поступление или согласуйте с клиентом следующий срок."],
                     manager, "Сверка оплаты", due=instant(rec["payment_by"]), link=root+"estimate", crm_link=crm_url)
 
+    scheduled = facts.get("scheduled")
+    existing = {str(row["deal"]):row for row in scheduled.get("actions",[])
+                if instant(row.get("due"))} if fresh(scheduled,now) else {}
+    blocked_tasks = set()
     if crm_ok:
         unique = {}
         for case in crm.get("cases", []):
             ref = (case.get("type"), str(case.get("id")))
             if ref in unique and unique[ref] != case:
                 unique[ref] = None
+                if ref[0] == "deal":
+                    blocked_tasks.add(ref[1])
                 gaps.append("Разные сведения об одном обращении")
             else:
                 unique[ref] = case
@@ -287,15 +283,57 @@ def build(report, facts, now):
             if entity not in {"deal", "lead"} or not re.fullmatch(r"[1-9]\d*", xid):
                 gaps.append("Не удалось распознать карточку Битрикс24")
                 continue
+            who = case.get("manager") if case.get("assigned") is True else None
+            if entity=="deal" and xid in existing and (
+                    existing[xid]["manager"] != who or case.get("active") is not True):
+                blocked_tasks.add(xid)
+                gaps.append("Расхождение по ответственному или статусу сделки")
+                continue
             if case.get("active") is not True:
                 continue
             url = f"{CRM}{entity}/details/{xid}/"
-            who = case.get("manager") if case.get("assigned") is True else None
             key = entity + "/" + xid
             title = f"{'Сделка' if entity == 'deal' else 'Лид'} №{xid}"
             if case.get("coverage") != "verified" or case.get("duplicate_of"):
                 gaps.append("Неполная история обращения")
                 continue
+            if "events" in case:
+                try:
+                    result = review(case, instant(crm["checked_at"]), crm.get("shifts",{}).get(str(who)))
+                except (ValueError, OverflowError):
+                    gaps.append("Не удалось сверить историю контакта")
+                    continue
+                for ref, action, due in result["promises"]:
+                    add(key+"/promise/"+ref, "Клиенты", action, title,
+                        ["Проверьте договорённость и результат в карточке перед повторной отправкой."],
+                        who, "Битрикс24", due, crm_link=url)
+                pending = result["reply"]
+                if pending:
+                    due = pending["due"]
+                    info = [f"Первое входящее без подтверждённого ответа — {pending['when']:%d.%m в %H:%M}."]
+                    action = "Перезвонить клиенту" if pending["missed"] else "Ответить клиенту"
+                    stage = None
+                    if pending["unclear"]:
+                        action = "Сверить итог контакта"
+                        info.append("После обращения есть касание. Проверьте результат до повторной связи.")
+                        stage = "unknown"
+                    elif pending["transfer"]:
+                        action = "Проверить передачу лида"
+                        info.append("Прошло более четырёх рабочих часов. Проверьте историю и доступность смены.")
+                    elif pending["attempted"]:
+                        action = "Сверить результат попытки связи"
+                        info.append("Есть попытка связи. Проверьте, удалось ли дозвониться.")
+                        stage = "check" if due else "unknown"
+                    if not due:
+                        info.append("Уточните график, назначение или срок ответа.")
+                    if stage=="unknown" or not due or due <= now+timedelta(minutes=5):
+                        add(key+"/reply/"+pending["id"], "Клиенты", action, title, info, who,
+                            "Битрикс24", due, critical=pending["transfer"], crm_link=url, stage=stage)
+                if pending or result["promises"]:
+                    continue
+                last_seen = result["last"]
+                case = {**{k:case.get(k) for k in ("next_missing","next_at")},
+                        "message":last_seen.isoformat() if last_seen else None}
             if any(case.get(k) and not instant(case[k]) for k in
                    ("inbound","reply","reply_by","dialogue","mail","message","next_at","promise_by")):
                 gaps.append("Некорректная дата обращения")
@@ -306,6 +344,10 @@ def build(report, facts, now):
             if last and last > instant(crm["checked_at"]):
                 gaps.append("Некорректное время контакта")
                 continue
+            if case.get("promise") == "pending":
+                add(key+"/promise", "Клиенты", "Выполнить обещание", title,
+                    ["Проверьте договорённость в переписке и отправьте обещанные материалы."],
+                    who, "Битрикс24", instant(case.get("promise_by")), crm_link=url)
             if incoming and (not reply or reply < incoming):
                 if last and last > incoming:
                     add(key+"/outcome", "Клиенты", "Сверить итог контакта", title,
@@ -322,27 +364,35 @@ def build(report, facts, now):
                         who, "Битрикс24", due, crm_link=url)
                 continue
             if case.get("promise") == "pending":
-                add(key+"/promise", "Клиенты", "Выполнить обещание", title,
-                    ["Проверьте договорённость в переписке и отправьте обещанные материалы."],
-                    who, "Битрикс24", instant(case.get("promise_by")), crm_link=url)
                 continue
             follow = instant(case.get("next_at"))
+            task = existing.get(xid) if entity == "deal" else None
+            if task and not follow and case.get("next_missing") is True:
+                # An actual dated activity contradicts the missing-step flag.
+                # Let its own independent check below supply the reminder.
+                continue
             if follow and follow > now + timedelta(minutes=30):
                 continue
             if follow or case.get("next_missing") is True:
+                if follow and last and last >= follow:
+                    add(key+"/outcome", "Клиенты", "Сверить итог контакта", title,
+                        [f"Есть касание {last:%d.%m в %H:%M}. Проверьте результат и договоритесь о новом сроке."],
+                        who,"Битрикс24",crm_link=url,stage="unknown")
+                    continue
                 info = f"Последнее касание {last:%d.%m в %H:%M}." if last else "Последнее касание требует сверки."
                 action = "Уточните итог и дату следующего контакта." if follow else "Назначьте следующее действие со сроком."
                 add(key+"/next", "Клиенты", "Пора связаться" if follow else "Нет следующего шага",
                     title, [info, action], who, "Битрикс24", follow, crm_link=url,
                     stage=None if follow else "check")
 
-    scheduled = facts.get("scheduled")
     if scheduled and (not fresh(scheduled, now) or scheduled.get("partial")):
         gaps.append("Проверены не все дела Битрикс24")
     if fresh(scheduled,now):
-        handled = {c["crm_link"] for c in cards if c["crm_link"]}
+        handled = {c["crm_link"] for c in cards if c["source"] == "Битрикс24" and c["crm_link"]}
         for row in scheduled["actions"]:
             did, aid = row["deal"],row["activity"]
+            if did in blocked_tasks:
+                continue
             if not all(re.fullmatch(r"[1-9][0-9]*",v) for v in (did,aid)):
                 continue
             url=CRM+"deal/details/"+did+"/"

@@ -13,17 +13,36 @@ from checks.first_line import MSK, build, collect_review, fresh, instant, person
 from integrations.erp import ERPClient, ERPError, ERPSettings
 from integrations.day_sheets import reconcile
 from integrations.day_assignments import verify_deals
+from checks.customer import PAUSE_FROM, RESUME
 from services.logger import logger
 
 
-def line(card):
+def line(card, *, compact=False):
     marker = {"alarm": "🔴", "fix": "🟠", "check": "🟡", "remind": "🔔", "unknown": "⚪"}
     target = instant(card["due"])
     stamp = f" · срок {target:%d.%m %H:%M}" if target and (
         card["category"] != "Брони" or card["stage"] in {"fix","alarm"}) else ""
-    links = [s for s in [card["crm_link"], card["link"]] if s]
-    return "\n".join([f"{marker[card['stage']]} {card['title']}{stamp}", card["subject"],
-                      *("• " + s for s in card["items"]), *links])
+    links = [] if compact else [s for s in [card["crm_link"], card["link"]] if s]
+    subject = [] if compact and card["category"] in {"Клиенты","Дела"} else [card["subject"]]
+    return "\n".join([*card.get("prefix", []),f"{marker[card['stage']]} {card['title']}{stamp}", *subject,
+                      *("• " + s for s in card["items"]), *links,*card.get("suffix", [])])
+
+
+def grouped_lines(cards):
+    """Group presentation only. Separate actions keep their evidence, due dates and receipts."""
+    groups = defaultdict(list)
+    for card in cards:
+        identity = card["crm_link"] if card["recipient"] else None
+        groups[(card["recipient"], identity or card["key"])].append(card)
+    for group in groups.values():
+        if len(group)==1:
+            yield line(group[0])
+            continue
+        url=group[0]["crm_link"]
+        label="Сделка" if "/deal/" in url else "Лид"
+        links=dict.fromkeys(c["link"] for c in group if c["link"])
+        yield "\n".join([f"{label} №{url.rstrip('/').split('/')[-1]}",
+                         *(line(c,compact=True) for c in group),url,*links])
 
 
 def digest(view):
@@ -36,7 +55,7 @@ def digest(view):
         lines.append("Статус непроверенных вопросов неизвестен.")
     elif not view["cards"]:
         lines.append("По доступным данным срочных вопросов нет.")
-    lines.extend(line(card) for card in view["cards"])
+    lines.extend(grouped_lines(view["cards"]))
     if view["bookings"]:
         lines.append("Ближайшие брони в проверенном периоде")
         lines.extend(f"{b['label']} · " + ("подтверждена" if b["state"] == "confirmed"
@@ -85,8 +104,10 @@ def plan_key(key, plan):
         return sha256(json.dumps(["correct", uid, key, due.isoformat(), fix.isoformat()]).encode()).hexdigest()
 
 
-def notices(board, facts, settings):
+def notice_entries(board, facts, settings):
     now = instant(board["checked_at"])
+    if PAUSE_FROM <= now < RESUME:
+        return
     if not fresh(facts.get("delivery"), now):
         return
     # Each window is provided explicitly by the duty scheduler. No assumed shifts.
@@ -101,7 +122,7 @@ def notices(board, facts, settings):
         issues = personal(board,owner,owner=True)["cards"]
         message = (f"Итог дня · вам решить {len(issues)} · у команды {len(board['cards'])-len(issues)}"
                    if not board["gaps"] else "Итог дня · неполная сверка. Проверьте /day.")
-        yield owner, sha256(key.encode()).hexdigest(), message
+        yield owner, sha256(key.encode()).hexdigest(), message, None
     for card in board["cards"]:
         recipient = settings.owner_id if card["stage"] == "alarm" else card["recipient"]
         if not recipient or recipient not in settings.allowed_user_ids or card["stage"] == "unknown":
@@ -118,7 +139,6 @@ def notices(board, facts, settings):
         key = [recipient, card["recipient"], card["key"], card["stage"], card["due"]]
         if card["stage"] != "alarm":
             key.append(now.date().isoformat())
-        body = line(card)
         plan = facts.get("corrections", {}).get(card["key"], {})
         receipt_key = plan_key(card["key"], plan)
         if (card["stage"] == "check" and receipt_key and recipient == plan.get("recipient")
@@ -127,47 +147,59 @@ def notices(board, facts, settings):
             if now >= fix:
                 continue
             if instant(plan["due"]) <= now:
-                yield recipient, receipt_key, body + f"\n🟠 Исправьте до {fix:%d.%m в %H:%M} МСК."
+                reminder = dict(card, suffix=[f"🟠 Исправьте до {fix:%d.%m в %H:%M} МСК."])
+                yield recipient, receipt_key, line(reminder), reminder
                 continue
         if card["stage"] == "alarm":
             label = facts["roster"][str(card["recipient"])]
             reason = ("Срок исправления прошёл, результат не подтверждён."
                       if card["due"] else "Близкое мероприятие, требуется решение сегодня.")
-            body = f"Требует решения · {label}\n" + body + "\n" + reason
-        yield recipient, sha256(json.dumps(key).encode()).hexdigest(), body
+            if card["title"] == "Проверить передачу лида":
+                reason = "Ответственный автоматически не менялся."
+            card = dict(card, prefix=[f"Требует решения · {label}"], suffix=[reason])
+        yield recipient, sha256(json.dumps(key).encode()).hexdigest(), line(card), card
+
+
+def notices(board, facts, settings):
+    for recipient, token, body, _ in notice_entries(board,facts,settings):
+        yield recipient,token,body
 
 
 async def notify(board, facts, settings, bot, journal, now):
+    if PAUSE_FROM <= now < RESUME:
+        return
     if not fresh({**board, "complete": True}, now) or not fresh(facts.get("delivery"), now):
         return
     groups = defaultdict(list)
-    for uid, token, body in notices(board, facts, settings):
+    for uid, token, body, card in notice_entries(board, facts, settings):
         slot = facts["delivery"]["windows"][str(uid)]
         if not instant(slot["start"]) <= now < instant(slot["end"]):
             continue
         if len(body.encode("utf-16-le")) <= 7500:
-            groups[uid].append((token, body))
+            groups[uid].append((token, body, card))
         else:
             logger.error("Oversize day notice skipped")
     for uid, notices_for_user in groups.items():
         chunks = [[]]
         size = 0
-        for token, body in notices_for_user:
+        for token, body, card in notices_for_user:
             cost = len(body.encode("utf-16-le")) + 4
             if size + cost > 7600:
                 chunks.append([])
                 size = 0
-            chunks[-1].append((token, body))
+            chunks[-1].append((token, body, card))
             size += cost
         for chunk in chunks:
-            claimed = [(token, body) for token, body in chunk if journal.claim(token, now)]
+            claimed = [item for item in chunk if journal.claim(item[0], now)]
             if not claimed:
                 continue
-            text = f"Мой день · {now:%H:%M} МСК\n\n" + "\n\n".join(body for _, body in claimed)
+            parts = [body for _, body, c in claimed if c is None]
+            parts.extend(grouped_lines([c for _, _, c in claimed if c is not None]))
+            text = f"Мой день · {now:%H:%M} МСК\n\n" + "\n\n".join(parts)
             try:
                 message = await bot.send_message(chat_id=uid, text=text, disable_web_page_preview=True)
                 if valid_id(message.message_id) and message.chat_id == uid and message.date.tzinfo:
-                    journal.sent([token for token, _ in claimed], message.message_id, message.date.astimezone(MSK))
+                    journal.sent([item[0] for item in claimed], message.message_id, message.date.astimezone(MSK))
             except Exception as error:
                 logger.error("Day notice unconfirmed, manual reconciliation required: %s", type(error).__name__)
 
@@ -240,6 +272,10 @@ async def day_worker(application):
     journal = Journal(settings.data_dir / "day-notices.sqlite3") if mode == "notify" else None
     while True:
         try:
+            if PAUSE_FROM <= datetime.now(MSK) < RESUME:
+                application.bot_data.pop("day_view", None)
+                await asyncio.sleep(300)
+                continue
             board, facts = await refresh(settings, journal)
             application.bot_data["day_view"] = (board, facts)
             if journal:
